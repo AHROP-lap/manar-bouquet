@@ -265,11 +265,22 @@
    ============================================================ */
 
 const cv  = document.getElementById('cv');
-const ctx = cv.getContext('2d');
+let ctx = cv.getContext('2d');   // let مش const: عشان نقدر نرسم البوكيه في canvas مؤقت وقت التخبئة
 const overlay = document.getElementById('overlay');
 
 let W = 0, H = 0, DPR = 1;
 let bgGrad = null, vignette = null;
+let bgCanvas = null, vigCanvas = null;  // الخلفية والڤينيت متخبئين (بدل رسمهم كل فريم)
+let bouquetBake = null;                 // البوكيه بعد اكتماله متخبئ كمان
+let bokehSprites = null;                // دوائر البوكيه متخبئة كمان
+let starSprite = null, heartSprites = null;  // النجوم والقلوب متخبئة كمان
+
+// حدود البوكيه في فراغ الرسم (للتخبئة)
+const BX = 420, BY = 470, BW = 840, BH = 850;
+
+function layout() {
+  return { cx: W / 2, cy: H * 0.37, s: Math.min(W * 0.9 / 470, H * 0.6 / 540) };
+}
 
 function resize() {
   DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -290,6 +301,31 @@ function resize() {
                                       W / 2, H * 0.5, Math.max(W, H) * 0.75);
   vignette.addColorStop(0, 'rgba(0,0,0,0)');
   vignette.addColorStop(1, 'rgba(0,0,0,0.62)');
+
+  /* ===== تخبئة الخلفية والڤينيت في صور ثابتة ===== */
+  const L = layout();
+  bgCanvas = document.createElement('canvas');
+  bgCanvas.width = cv.width; bgCanvas.height = cv.height;
+  const bgx = bgCanvas.getContext('2d');
+  bgx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  bgx.fillStyle = bgGrad;
+  bgx.fillRect(0, 0, W, H);
+  const halo = bgx.createRadialGradient(L.cx, L.cy - 60 * L.s, 10,
+                                        L.cx, L.cy - 60 * L.s, 360 * L.s);
+  halo.addColorStop(0, 'rgba(255, 110, 165, 0.13)');
+  halo.addColorStop(1, 'rgba(255, 110, 165, 0)');
+  bgx.fillStyle = halo;
+  bgx.fillRect(0, 0, W, H);
+
+  vigCanvas = document.createElement('canvas');
+  vigCanvas.width = cv.width; vigCanvas.height = cv.height;
+  const vig = vigCanvas.getContext('2d');
+  vig.setTransform(DPR, 0, 0, DPR, 0, 0);
+  vig.fillStyle = vignette;
+  vig.fillRect(0, 0, W, H);
+
+  bouquetBake = null;   // المقاسات اتغيرت → نخبّيه تاني في الإطار
+  starSprite = heartSprites = bokehSprites = null;  // ونعيد تخبئة الرسوم الصغيرة
 }
 window.addEventListener('resize', resize);
 resize();
@@ -439,14 +475,85 @@ const fgPetals = makeBgPetals(7, 15, 30, 0.14, 0.26, 22, 52);
 const hearts = [];
 
 /* ============================================================
+   رسوم مخبئة (Sprites) — نفس الشكل بالظبط بس بتتعاد مرة واحدة
+   بدل ما كل فريم يرسمها من الأول (ده اللي كان بيثقل الموقع)
+   ============================================================ */
+
+function bakeStar() {
+  const S = 10, pad = S * 2.2 * 1.6, half = S + pad;
+  const c = document.createElement('canvas');
+  c.width = c.height = Math.ceil(half * 2 * DPR);
+  const g = c.getContext('2d');
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  g.translate(half, half);
+  g.shadowColor = 'rgba(255, 150, 200, 0.95)';
+  g.shadowBlur = S * 2.2;
+  g.fillStyle = '#fff';
+  g.beginPath();
+  g.moveTo(0, -S);
+  g.quadraticCurveTo(0, 0, S, 0);
+  g.quadraticCurveTo(0, 0, 0, S);
+  g.quadraticCurveTo(0, 0, -S, 0);
+  g.quadraticCurveTo(0, 0, 0, -S);
+  g.fill();
+  starSprite = { c, size: half * 2, S };
+}
+
+function bakeHearts() {
+  heartSprites = {};
+  for (const col of ['#ff8fb8', '#ffc2d8']) {
+    const S = 22, half = S * 2.5;
+    const c = document.createElement('canvas');
+    c.width = c.height = Math.ceil(half * 2 * DPR);
+    const g = c.getContext('2d');
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.translate(half, half);
+    g.shadowColor = 'rgba(255, 130, 180, 0.9)';
+    g.shadowBlur = S;
+    g.fillStyle = col;
+    heartPath(g, S);
+    g.fill();
+    heartSprites[col] = { c, size: half * 2, S };
+  }
+}
+
+function bakeBokeh() {
+  bokehSprites = bokeh.map(b => {
+    const pad = 3, size = (b.r + pad) * 2;
+    const c = document.createElement('canvas');
+    c.width = c.height = Math.ceil(size * DPR);
+    const g = c.getContext('2d');
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, b.r);
+    grad.addColorStop(0, `rgba(255, 140, 185, ${b.a})`);
+    grad.addColorStop(1, 'rgba(255, 140, 185, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    return { c, size };
+  });
+}
+
+/* ============================================================
    دوال الرسم
    ============================================================ */
 
+/* كاش للتدرجات اللونية — بتتعاد مرة واحدة بدل كل فريم */
+const gradCache = new Map();
+function petalGrad(size, col) {
+  const key = size.toFixed(2) + '|' + col.join(',');
+  let g = gradCache.get(key);
+  if (!g) {
+    g = ctx.createLinearGradient(0, 0, size, 0);
+    g.addColorStop(0, rgb(shade(col, -0.5)));
+    g.addColorStop(0.45, rgb(shade(col, -0.08)));
+    g.addColorStop(1, rgb(shade(col, 0.30)));
+    gradCache.set(key, g);
+  }
+  return g;
+}
+
 function drawPetal(size, col) {
-  const g = ctx.createLinearGradient(0, 0, size, 0);
-  g.addColorStop(0, rgb(shade(col, -0.5)));
-  g.addColorStop(0.45, rgb(shade(col, -0.08)));
-  g.addColorStop(1, rgb(shade(col, 0.30)));
+  const g = petalGrad(size, col);
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.bezierCurveTo(size * 0.14, -size * 0.52, size * 0.74, -size * 0.64, size, -size * 0.07);
@@ -618,28 +725,20 @@ function drawBow(t) {
 }
 
 function drawStar(x, y, s, alpha) {
+  // نسخة الـ sprite: نفس الشكل بس من صورة مخبئة (بدل shadowBlur كل فريم)
+  const d = starSprite.size * (s / starSprite.S);
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.translate(x, y);
-  ctx.fillStyle = '#fff';
-  ctx.shadowColor = 'rgba(255, 150, 200, 0.95)';
-  ctx.shadowBlur = s * 2.2;
-  ctx.beginPath();
-  ctx.moveTo(0, -s);
-  ctx.quadraticCurveTo(0, 0, s, 0);
-  ctx.quadraticCurveTo(0, 0, 0, s);
-  ctx.quadraticCurveTo(0, 0, -s, 0);
-  ctx.quadraticCurveTo(0, 0, 0, -s);
-  ctx.fill();
+  ctx.drawImage(starSprite.c, x - d / 2, y - d / 2, d, d);
   ctx.restore();
 }
 
-function heartPath(s) {
-  ctx.beginPath();
-  ctx.moveTo(0, s * 0.32);
-  ctx.bezierCurveTo(-s * 0.58, -s * 0.16, -s * 0.52, -s * 0.68, 0, -s * 0.26);
-  ctx.bezierCurveTo(s * 0.52, -s * 0.68, s * 0.58, -s * 0.16, 0, s * 0.32);
-  ctx.closePath();
+function heartPath(c, s) {
+  c.beginPath();
+  c.moveTo(0, s * 0.32);
+  c.bezierCurveTo(-s * 0.58, -s * 0.16, -s * 0.52, -s * 0.68, 0, -s * 0.26);
+  c.bezierCurveTo(s * 0.52, -s * 0.68, s * 0.58, -s * 0.16, 0, s * 0.32);
+  c.closePath();
 }
 
 function drawFloatingPetals(list, t, dt, front) {
@@ -668,6 +767,41 @@ function drawFloatingPetals(list, t, dt, front) {
 }
 
 /* ============================================================
+   تخبئة البوكيه بعد ما يكتمل — بيتخزّن مرة واحدة كصورة
+   وبيترسم كل فريم بـ drawImage واحد بدل مئات الشكل المعقد
+   ============================================================ */
+function bakeBouquet(t) {
+  const L = layout();
+  const k = L.s * DPR;   // بكسل لكل وحدة محلية
+  const c = document.createElement('canvas');
+  c.width  = Math.ceil(BW * k);
+  c.height = Math.ceil(BH * k);
+  const g = c.getContext('2d');
+
+  const realCtx = ctx;
+  ctx = g;                                   // الرسومات هتكتب في الصورة المؤقتة
+  g.setTransform(k, 0, 0, k, BX * k, BY * k); // (0,0) محلي → مركز الصورة
+
+  for (const st of bouquet.stems) drawStem(st, t);
+  for (const lf of bouquet.leaves) drawLeaf(lf, t);
+  g.shadowColor = 'rgba(255, 80, 140, 0.5)';
+  g.shadowBlur = 20;
+  for (const r of bouquet.roses) drawRose(r, t);
+  g.shadowBlur = 0;
+  drawBow(t);
+
+  ctx = realCtx;
+  bouquetBake = { c, k };
+}
+
+/* تخبئة النجوم والقلوب والبوكيه الخلفي (بتتعاد مع تغيير المقاس) */
+function bakeSprites() {
+  bakeStar();
+  bakeHearts();
+  bakeBokeh();
+}
+
+/* ============================================================
    الحلقة الرئيسية
    ============================================================ */
 let startTime = performance.now();
@@ -678,6 +812,7 @@ document.getElementById('replay').addEventListener('click', () => {
   startTime = performance.now();
   hearts.length = 0;
   textShown = false;
+  bouquetBake = null;   // نرجّع البوكيه يترسم من الأول
   overlay.classList.remove('show');
 });
 
@@ -734,30 +869,21 @@ function frame(now) {
   const dt = Math.min(0.05, (now - prev) / 1000);
   prev = now;
 
-  /* الخلفية */
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, W, H);
+  /* تخبئة النجوم والقلوب والخلفية (لو لسه أو تغيّر المقاس) */
+  if (!starSprite || !heartSprites || !bokehSprites) bakeSprites();
 
-  // هالة وردية ورا البوكيه
-  const cx = W / 2, cy = H * 0.37;
-  const s  = Math.min(W * 0.9 / 470, H * 0.6 / 540);
-  const halo = ctx.createRadialGradient(cx, cy - 60 * s, 10, cx, cy - 60 * s, 360 * s);
-  halo.addColorStop(0, 'rgba(255, 110, 165, 0.13)');
-  halo.addColorStop(1, 'rgba(255, 110, 165, 0)');
-  ctx.fillStyle = halo;
-  ctx.fillRect(0, 0, W, H);
+  /* الخلفية + الهالة (متخبئة في صورة واحدة) */
+  ctx.drawImage(bgCanvas, 0, 0, W, H);
 
-  // بويكيه (دوائر ضبابية)
-  for (const b of bokeh) {
+  const L = layout();
+  const cx = L.cx, cy = L.cy, s = L.s;
+
+  // بويكيه (دوائر ضبابية) — صور مخبئة
+  for (let i = 0; i < bokeh.length; i++) {
+    const b = bokeh[i], sp = bokehSprites[i];
     const bx = b.x * W + Math.sin(t * 0.2 + b.ph) * 22;
     const by = b.y * H + Math.cos(t * 0.16 + b.ph) * 18;
-    const g = ctx.createRadialGradient(bx, by, 0, bx, by, b.r);
-    g.addColorStop(0, `rgba(255, 140, 185, ${b.a})`);
-    g.addColorStop(1, 'rgba(255, 140, 185, 0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(bx, by, b.r, 0, 6.2832);
-    ctx.fill();
+    ctx.drawImage(sp.c, bx - sp.size / 2, by - sp.size / 2, sp.size, sp.size);
   }
 
   drawFloatingPetals(bgPetals, t, dt, false);
@@ -777,37 +903,43 @@ function frame(now) {
     h.rot += Math.sin(t + h.ph) * 0.25 * dt;
     const alpha = clamp(Math.min((H + 40 - h.y) / 420, h.y / (H * 0.5)), 0, 1);
     if (h.y < -40) { hearts.splice(i, 1); continue; }
+    const spr = heartSprites[h.col];
+    const d = spr.size * (h.s / spr.S);
     ctx.save();
     ctx.globalAlpha = alpha * 0.85;
     ctx.translate(h.x, h.y);
     ctx.rotate(h.rot);
-    ctx.fillStyle = h.col;
-    ctx.shadowColor = 'rgba(255, 130, 180, 0.9)';
-    ctx.shadowBlur = h.s;
-    heartPath(h.s);
-    ctx.fill();
+    ctx.drawImage(spr.c, -d / 2, -d / 2, d, d);
     ctx.restore();
   }
 
   /* ==== البوكيه ==== */
   const bob  = Math.sin(t * 0.7) * 7;
   const tilt = Math.sin(t * 0.45) * 0.022;
+
+  // بعد ما يكتمل التجميع → نخبّيه ونرسمه صورة وحدة (أداء أخف بكتير)
+  if (!bouquetBake && t >= 6.2) bakeBouquet(t);
+
   ctx.save();
   ctx.translate(cx, cy + bob);
   ctx.rotate(tilt);
   ctx.scale(s, s);
 
-  for (const st of bouquet.stems) drawStem(st, t);
-  for (const lf of bouquet.leaves) drawLeaf(lf, t);
+  if (bouquetBake) {
+    ctx.drawImage(bouquetBake.c, -BX, -BY, BW, BH);
+  } else {
+    for (const st of bouquet.stems) drawStem(st, t);
+    for (const lf of bouquet.leaves) drawLeaf(lf, t);
 
-  ctx.shadowColor = 'rgba(255, 80, 140, 0.5)';
-  ctx.shadowBlur = 20;
-  for (const r of bouquet.roses) drawRose(r, t);
-  ctx.shadowBlur = 0;
+    ctx.shadowColor = 'rgba(255, 80, 140, 0.5)';
+    ctx.shadowBlur = 20;
+    for (const r of bouquet.roses) drawRose(r, t);
+    ctx.shadowBlur = 0;
 
-  drawBow(t);
+    drawBow(t);
+  }
 
-  // البريق
+  // البريق (بيرسم لحظة بلحظة لأنه بيومض)
   const sparkAlpha = clamp((t - 4.3) / 1.3, 0, 1);
   if (sparkAlpha > 0) {
     for (const sp of bouquet.sparkles) {
@@ -818,8 +950,7 @@ function frame(now) {
   ctx.restore();
 
   drawFloatingPetals(fgPetals, t, dt, true);
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(vigCanvas, 0, 0, W, H);
 
   /* الرسالة */
   if (!textShown && t >= 5.6) {
